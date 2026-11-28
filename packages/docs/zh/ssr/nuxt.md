@@ -116,7 +116,7 @@ Pinia 如何融入你的测试取决于测试的类型（见 [Nuxt 的测试文�
 
 优先编写不依赖之前测试遗留 state 的测试：在每个测试开始时设置它所需要的 state（例如使用 `store.$patch()`）。
 
-如果你确实需要在每个测试中使用全新的 store，你可以在每个测试之前销毁所有 store 并删除它们的 state：
+如果你确实需要在每个测试中使用全新的 store，你可以在每个测试之前销毁所有 store。销毁 store 时也会一并删除它的 state：
 
 ```ts
 // vitest.setup.ts
@@ -128,7 +128,6 @@ beforeEach(() => {
   const pinia = usePinia()
   for (const store of getStores(pinia)) {
     store.$dispose()
-    delete pinia.state.value[store.$id]
   }
 })
 ```

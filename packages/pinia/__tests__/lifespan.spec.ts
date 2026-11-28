@@ -184,4 +184,36 @@ describe('Store Lifespan', () => {
     store.n++
     expect(inStoreWatch).toHaveBeenCalledTimes(1)
   })
+
+  it('disposePinia disposes every store', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+
+    const useOptionsStore = defineStore('options', {
+      state: () => ({ n: 0 }),
+    })
+    const useSetupStore = defineStore('setup', () => {
+      const n = ref(0)
+      return { n }
+    })
+
+    const optionsStore = useOptionsStore()
+    const setupStore = useSetupStore()
+    const optionsSpy = vi.fn()
+    const setupSpy = vi.fn()
+    optionsStore.$subscribe(optionsSpy, { flush: 'sync' })
+    setupStore.$subscribe(setupSpy, { flush: 'sync' })
+
+    disposePinia(pinia)
+
+    // each store is disposed: removed from the registry and state cleared
+    expect(pinia._s.size).toBe(0)
+    expect(pinia.state.value).toEqual({})
+
+    // subscriptions are stopped
+    optionsStore.n++
+    setupStore.n++
+    expect(optionsSpy).not.toHaveBeenCalled()
+    expect(setupSpy).not.toHaveBeenCalled()
+  })
 })

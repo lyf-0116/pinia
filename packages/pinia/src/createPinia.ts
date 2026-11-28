@@ -71,6 +71,9 @@ export function createPinia(): Pinia {
  */
 export function disposePinia(pinia: Pinia) {
   pinia._e.stop()
+  // dispose every store so each one cleans up its subscriptions and removes
+  // its own state instead of leaking it into a future pinia instance
+  pinia._s.forEach((store) => store.$dispose())
   pinia._s.clear()
   pinia._p.splice(0)
   pinia.state.value = {}

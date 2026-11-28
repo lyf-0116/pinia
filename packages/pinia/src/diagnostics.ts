@@ -53,5 +53,11 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       fix: 'Avoid keeping references to disposed stores. Call the useStore() function again to get the current store.',
       docs: 'https://pinia.vuejs.org/api/pinia/interfaces/StoreWithState.html#-dispose-',
     },
+    PINIA_R1009: {
+      why: (p: { id: string }) =>
+        `"$patch()" was called on store "${p.id}" after it was disposed. The patch was ignored.`,
+      fix: 'Avoid keeping references to disposed stores. Call the useStore() function again to get the current store.',
+      docs: 'https://pinia.vuejs.org/api/pinia/interfaces/StoreWithState.html#-dispose-',
+    },
   },
 })

@@ -269,6 +269,8 @@ function createSetupStore<
   // internal state
   let isListening: boolean // set to true at the end
   let isSyncListening: boolean // set to true at the end
+  // set to true by $dispose() to reject further writes
+  let isDisposed = false
   let subscriptions: Set<SubscriptionCallback<S>> = new Set()
   let actionSubscriptions: Set<StoreOnActionListener<Id, S, G, A>> = new Set()
   let debuggerEvents: DebuggerEvent[] | DebuggerEvent
@@ -293,6 +295,13 @@ function createSetupStore<
       | _DeepPartial<UnwrapRef<S>>
       | ((state: UnwrapRef<S>) => void)
   ): void {
+    // a disposed store no longer owns a state: refuse to write
+    if (isDisposed) {
+      if (__DEV__) {
+        diagnostics.PINIA_R1009({ id: $id })
+      }
+      return
+    }
     let subscriptionMutation: SubscriptionCallbackMutation<S>
     isListening = isSyncListening = false
     // reset the debugger events since patches are sync
@@ -354,14 +363,21 @@ function createSetupStore<
     scope.stop()
     subscriptions.clear()
     actionSubscriptions.clear()
+    const registeredStore = pinia._s.get($id)
     if (__DEV__) {
-      const registeredStore = pinia._s.get($id)
       // the store may have been replaced by a new one with the same id
       if (registeredStore && registeredStore !== store) {
         diagnostics.PINIA_R1008({ id: $id })
       }
     }
+    // remove the state so a store with the same id created later starts
+    // fresh instead of reusing this store's state. Skip it if a newer store
+    // already owns the id to avoid deleting its state.
+    if (!registeredStore || registeredStore === store) {
+      delete pinia.state.value[$id]
+    }
     pinia._s.delete($id)
+    isDisposed = true
   }
 
   /**
@@ -379,6 +395,13 @@ function createSetupStore<
     const wrappedAction = function (this: any) {
       setActivePinia(pinia)
       const args = Array.from(arguments)
+
+      // a disposed store cannot run actions anymore
+      if (isDisposed) {
+        throw new Error(
+          `🍍: The store "${$id}" has been disposed and cannot execute the action "${wrappedAction[ACTION_NAME]}".`
+        )
+      }
 
       const afterCallbackSet: Set<(resolvedReturn: any) => any> = new Set()
       const onErrorCallbackSet: Set<(error: unknown) => unknown> = new Set()
@@ -408,15 +431,27 @@ function createSetupStore<
       }
 
       if (ret instanceof Promise) {
-        return ret
-          .then((value) => {
+        // use the two-argument form so a disposal rejection created below is
+        // not reported twice through onError
+        return ret.then(
+          (value) => {
+            // the store was disposed while the action was running: route the
+            // completion to onError instead of after
+            if (isDisposed) {
+              const error = new Error(
+                `🍍: The store "${$id}" was disposed while the action "${wrappedAction[ACTION_NAME]}" was running.`
+              )
+              triggerSubscriptions(onErrorCallbackSet, error)
+              return Promise.reject(error)
+            }
             triggerSubscriptions(afterCallbackSet, value)
             return value
-          })
-          .catch((error) => {
+          },
+          (error) => {
             triggerSubscriptions(onErrorCallbackSet, error)
             return Promise.reject(error)
-          })
+          }
+        )
       }
 
       // trigger after callbacks

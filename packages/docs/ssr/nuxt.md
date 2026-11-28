@@ -117,7 +117,7 @@ How Pinia fits in your tests depends on the kind of test (see [Nuxt's testing do
 
 Prefer tests that don't depend on the state left by previous tests: set the state each test needs at its start (e.g. with `store.$patch()`).
 
-If you really need fresh stores in every test, you can dispose all of them and delete their state before each test:
+If you really need fresh stores in every test, you can dispose all of them before each test. Disposing a store also removes its state:
 
 ```ts
 // vitest.setup.ts
@@ -129,7 +129,6 @@ beforeEach(() => {
   const pinia = usePinia()
   for (const store of getStores(pinia)) {
     store.$dispose()
-    delete pinia.state.value[store.$id]
   }
 })
 ```

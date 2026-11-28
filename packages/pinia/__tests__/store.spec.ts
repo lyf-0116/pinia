@@ -1,7 +1,7 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { createPinia, defineStore, setActivePinia } from '../src'
 import { mount } from '@vue/test-utils'
-import { defineComponent, getCurrentInstance, nextTick, watch } from 'vue'
+import { defineComponent, getCurrentInstance, nextTick, ref, watch } from 'vue'
 import { mockWarn } from './vitest-mock-warn'
 
 describe('Store', () => {
@@ -321,11 +321,138 @@ describe('Store', () => {
 
     expect(useStore()).toBe(store)
     store.$dispose()
-    pinia.state.value.main.n++
+    // the state is removed with the store
+    expect(pinia.state.value.main).toBeUndefined()
 
+    const newStore = useStore(pinia)
+    expect(newStore).not.toBe(store)
+    // the new store starts with a fresh state
+    expect(newStore.n).toBe(0)
+
+    newStore.n++
     expect(spy).toHaveBeenCalledTimes(1)
+  })
 
-    expect(useStore()).not.toBe(store)
+  it('keeps the state of a newer store when disposing an old one', () => {
+    const pinia = createPinia()
+    const useStore = defineStore('main', { state: () => ({ n: 0 }) })
+
+    const store = useStore(pinia)
+    store.$dispose()
+    const newStore = useStore(pinia)
+    newStore.n = 10
+
+    store.$dispose()
+
+    expect('PINIA_R1008').toHaveBeenWarnedTimes(1)
+    // the state of the new store is preserved even though the old store
+    // still removes the id from the registry (see PINIA_R1008)
+    expect(pinia.state.value.main.n).toBe(10)
+  })
+
+  it('ignores $patch after being disposed', () => {
+    const pinia = createPinia()
+    const useStore = defineStore('main', { state: () => ({ n: 0 }) })
+
+    const store = useStore(pinia)
+    store.$dispose()
+
+    store.$patch({ n: 10 })
+    store.$patch((state) => {
+      state.n = 10
+    })
+
+    expect('PINIA_R1009').toHaveBeenWarnedTimes(2)
+    // no state is recreated by the patch
+    expect(pinia.state.value.main).toBeUndefined()
+  })
+
+  it('throws when calling an action after being disposed', () => {
+    const pinia = createPinia()
+    const useStore = defineStore('main', {
+      state: () => ({ n: 0 }),
+      actions: {
+        increment() {
+          this.n++
+        },
+      },
+    })
+
+    const store = useStore(pinia)
+    store.$dispose()
+
+    expect(() => store.increment()).toThrowError(/has been disposed/)
+    expect(pinia.state.value.main).toBeUndefined()
+  })
+
+  it('routes in-flight actions to onError when disposed', async () => {
+    const pinia = createPinia()
+    let resolveAction!: (value: number) => void
+    const useStore = defineStore('main', {
+      state: () => ({ n: 0 }),
+      actions: {
+        async fetchN() {
+          this.n = await new Promise<number>((resolve) => {
+            resolveAction = resolve
+          })
+          return this.n
+        },
+      },
+    })
+
+    const store = useStore(pinia)
+    const after = vi.fn()
+    const onError = vi.fn()
+    store.$onAction(({ after: a, onError: e }) => {
+      a(after)
+      e(onError)
+    })
+
+    const promise = store.fetchN()
+    store.$dispose()
+    resolveAction(10)
+
+    await expect(promise).rejects.toThrowError(/was disposed/)
+    expect(after).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledTimes(1)
+    // the resolved value never reaches a new store with the same id
+    const newStore = useStore(pinia)
+    expect(newStore.n).toBe(0)
+  })
+
+  it('setup stores start fresh and route in-flight actions to onError when disposed', async () => {
+    const pinia = createPinia()
+    let resolveAction!: (value: number) => void
+    const useStore = defineStore('main', () => {
+      const n = ref(0)
+      async function fetchN() {
+        n.value = await new Promise<number>((resolve) => {
+          resolveAction = resolve
+        })
+      }
+      return { n, fetchN }
+    })
+
+    const store = useStore(pinia)
+    store.n = 5
+    const after = vi.fn()
+    const onError = vi.fn()
+    store.$onAction(({ after: a, onError: e }) => {
+      a(after)
+      e(onError)
+    })
+
+    const promise = store.fetchN()
+    store.$dispose()
+    resolveAction(10)
+
+    await expect(promise).rejects.toThrowError(/was disposed/)
+    expect(after).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledTimes(1)
+
+    // a new store with the same id starts with default values
+    const newStore = useStore(pinia)
+    expect(newStore.n).toBe(0)
   })
 
   it('warns when disposing a store that was replaced by a newer one', () => {
