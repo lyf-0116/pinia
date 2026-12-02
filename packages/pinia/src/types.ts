@@ -64,7 +64,13 @@ export enum MutationType {
    */
   patchFunction = 'patch function',
 
-  // maybe reset? for $state = {} and $reset
+  /**
+   * Replaced the whole state by assigning `store.$state = newState`.
+   *
+   * This is distinct from `patchFunction` so subscribers can tell a complete
+   * `$state` replacement apart from a batched `$patch(() => {})` write.
+   */
+  setState = 'set state',
 }
 
 /**
@@ -133,12 +139,30 @@ export interface SubscriptionCallbackMutationPatchFunction extends _Subscription
 }
 
 /**
+ * Context passed to a subscription callback when `store.$state` is assigned
+ * a complete new state.
+ */
+export interface SubscriptionCallbackMutationSetState<
+  S,
+> extends _SubscriptionCallbackMutationBase {
+  type: MutationType.setState
+
+  events: DebuggerEvent[]
+
+  /**
+   * Complete state assigned to `store.$state`.
+   */
+  payload: UnwrapRef<S>
+}
+
+/**
  * Context object passed to a subscription callback.
  */
 export type SubscriptionCallbackMutation<S> =
   | SubscriptionCallbackMutationDirect
   | SubscriptionCallbackMutationPatchObject<S>
   | SubscriptionCallbackMutationPatchFunction
+  | SubscriptionCallbackMutationSetState<S>
 
 /**
  * Callback of a subscription
@@ -312,7 +336,11 @@ export interface _StoreWithState<
   A /* extends ActionsTree */,
 > extends StoreProperties<Id> {
   /**
-   * State of the Store. Setting it will internally call `$patch()` to update the state.
+   * State of the Store. Assigning a new object applies it as a complete
+   * snapshot through the same recursive merge used by SSR hydration: plain
+   * objects are merged recursively (keys missing from the assignment are
+   * removed), while arrays, `Set` and `Map` are replaced wholesale.
+   * Subscribers receive a {@link MutationType.setState} mutation.
    */
   $state: UnwrapRef<S> & PiniaCustomStateProperties<S>
 

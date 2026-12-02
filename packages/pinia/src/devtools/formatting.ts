@@ -209,6 +209,8 @@ export function formatMutationType(type: MutationType): string {
       return '$patch'
     case MutationType.patchObject:
       return '$patch'
+    case MutationType.setState:
+      return '$state'
     default:
       return 'unknown'
   }

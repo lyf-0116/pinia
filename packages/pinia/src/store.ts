@@ -51,6 +51,7 @@ import {
 import { setActivePinia, piniaSymbol, Pinia, activePinia } from './rootStore'
 import { IS_CLIENT } from './env'
 import { patchObject } from './hmr'
+import { mergeState } from './merge'
 import { addSubscription, triggerSubscriptions, noop } from './subscriptions'
 import { diagnostics } from './diagnostics'
 
@@ -76,44 +77,6 @@ interface MarkedAction<Fn extends _Method = _Method> {
   (...args: Parameters<Fn>): ReturnType<Fn>
   [ACTION_MARKER]: boolean
   [ACTION_NAME]: string
-}
-
-function mergeReactiveObjects<
-  T extends Record<any, unknown> | Map<unknown, unknown> | Set<unknown>,
->(target: T, patchToApply: _DeepPartial<T>): T {
-  // Handle Map instances
-  if (target instanceof Map && patchToApply instanceof Map) {
-    patchToApply.forEach((value, key) => target.set(key, value))
-  } else if (target instanceof Set && patchToApply instanceof Set) {
-    // Handle Set instances
-    patchToApply.forEach(target.add, target)
-  }
-
-  // no need to go through symbols because they cannot be serialized anyway
-  for (const key in patchToApply) {
-    if (!Object.hasOwn(patchToApply, key)) continue
-    const subPatch = patchToApply[key]
-    const targetValue = target[key]
-    if (
-      isPlainObject(targetValue) &&
-      isPlainObject(subPatch) &&
-      Object.hasOwn(target, key) &&
-      !isRef(subPatch) &&
-      !isReactive(subPatch)
-    ) {
-      // NOTE: here I wanted to warn about inconsistent types but it's not possible because in setup stores one might
-      // start the value of a property as a certain type e.g. a Map, and then for some reason, during SSR, change that
-      // to `undefined`. When trying to hydrate, we want to override the Map with `undefined`.
-      target[key] = mergeReactiveObjects(targetValue, subPatch)
-      const targetRef = toRaw(target)[key]
-      if (isRef(targetRef) && isShallow(targetRef)) triggerRef(targetRef)
-    } else {
-      // @ts-expect-error: subPatch is a valid value
-      target[key] = subPatch
-    }
-  }
-
-  return target
 }
 
 const skipHydrateSymbol = __DEV__
@@ -286,36 +249,27 @@ function createSetupStore<
   // avoid triggering too many listeners
   // https://github.com/vuejs/pinia/issues/1129
   let activeListener: symbol | undefined
-  function $patch(stateMutation: (state: UnwrapRef<S>) => void): void
-  function $patch(partialState: _DeepPartial<UnwrapRef<S>>): void
-  function $patch(
-    partialStateOrMutator:
-      | _DeepPartial<UnwrapRef<S>>
-      | ((state: UnwrapRef<S>) => void)
+
+  /**
+   * Runs a state write while pausing the `$subscribe` watchers, collects the
+   * dev-only debugger events and notifies subscribers exactly once with the
+   * given mutation descriptor. This is the shared notification entry for
+   * `$patch()` and `$state` assignment.
+   */
+  function applyBatchedMutation(
+    apply: (state: UnwrapRef<S>) => void,
+    createMutation: (events: DebuggerEvent[]) => SubscriptionCallbackMutation<S>
   ): void {
-    let subscriptionMutation: SubscriptionCallbackMutation<S>
     isListening = isSyncListening = false
     // reset the debugger events since patches are sync
     /* istanbul ignore else */
     if (__DEV__) {
       debuggerEvents = []
     }
-    if (typeof partialStateOrMutator === 'function') {
-      partialStateOrMutator(pinia.state.value[$id] as UnwrapRef<S>)
-      subscriptionMutation = {
-        type: MutationType.patchFunction,
-        storeId: $id,
-        events: debuggerEvents as DebuggerEvent[],
-      }
-    } else {
-      mergeReactiveObjects(pinia.state.value[$id], partialStateOrMutator)
-      subscriptionMutation = {
-        type: MutationType.patchObject,
-        payload: partialStateOrMutator,
-        storeId: $id,
-        events: debuggerEvents as DebuggerEvent[],
-      }
-    }
+    apply(pinia.state.value[$id] as UnwrapRef<S>)
+    const subscriptionMutation = createMutation(
+      debuggerEvents as DebuggerEvent[]
+    )
     const myListenerId = (activeListener = Symbol())
     nextTick().then(() => {
       if (activeListener === myListenerId) {
@@ -329,6 +283,35 @@ function createSetupStore<
       subscriptionMutation,
       pinia.state.value[$id] as UnwrapRef<S>
     )
+  }
+
+  function $patch(stateMutation: (state: UnwrapRef<S>) => void): void
+  function $patch(partialState: _DeepPartial<UnwrapRef<S>>): void
+  function $patch(
+    partialStateOrMutator:
+      | _DeepPartial<UnwrapRef<S>>
+      | ((state: UnwrapRef<S>) => void)
+  ): void {
+    if (typeof partialStateOrMutator === 'function') {
+      applyBatchedMutation(
+        (state) => partialStateOrMutator(state),
+        (events) => ({
+          type: MutationType.patchFunction,
+          storeId: $id,
+          events,
+        })
+      )
+    } else {
+      applyBatchedMutation(
+        (state) => mergeState(state, partialStateOrMutator, 'patch'),
+        (events) => ({
+          type: MutationType.patchObject,
+          payload: partialStateOrMutator,
+          storeId: $id,
+          events,
+        })
+      )
+    }
   }
 
   const $reset = isOptionsStore
@@ -526,20 +509,19 @@ function createSetupStore<
       } else if (!isOptionsStore) {
         // in setup stores we must hydrate the state and sync pinia state tree with the refs the user just created
         if (initialState && shouldHydrate(prop)) {
+          const hydratedValue = initialState[key as keyof UnwrapRef<S>]
           if (isRef(prop)) {
-            prop.value = initialState[key as keyof UnwrapRef<S>]
+            // a ref owns its value: write the snapshot through the holder
+            prop.value = hydratedValue
           } else {
-            // clear keyed collections to avoid merging during hydration any
-            // default values done here rather than mergeReactiveObjects to
-            // keep `$patch` merging behavior
-            if (prop instanceof Set || prop instanceof Map) {
-              prop.clear()
-            } else if (Array.isArray(prop)) {
-              prop.length = 0
-            }
-            // probably a reactive object, lets recursively assign.
-            // @ts-expect-error: prop is unknown
-            mergeReactiveObjects(prop, initialState[key])
+            // The server snapshot is the complete state. Route the reactive
+            // object/array/collection through the shared merge entry in
+            // snapshot mode: plain objects recurse and drop keys absent from
+            // the snapshot (so server-deleted keys do not resurrect), while
+            // arrays and collections replace their contents wholesale. This
+            // is a pure merge with no subscription notification, so hydration
+            // stays silent before the store starts listening.
+            mergeState(prop, hydratedValue, 'snapshot')
           }
         }
         // transfer the ref to the pinia state to keep everything in sync
@@ -606,10 +588,19 @@ function createSetupStore<
       if (__DEV__ && hot) {
         throw new Error('cannot set hotState')
       }
-      $patch(($state) => {
-        // @ts-expect-error: FIXME: shouldn't error?
-        assign($state, state)
-      })
+      // Assigning `$state` is a complete-state replacement: route it through
+      // the same merge entry as hydration in snapshot mode and report a
+      // dedicated mutation tier so subscribers can tell it apart from a
+      // batched `$patch` write.
+      applyBatchedMutation(
+        ($state) => mergeState($state, state, { mode: 'snapshot' }),
+        (events) => ({
+          type: MutationType.setState,
+          payload: state as UnwrapRef<S>,
+          storeId: $id,
+          events,
+        })
+      )
     },
   })
 

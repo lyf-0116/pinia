@@ -447,6 +447,8 @@ function addStoreToDevtools(app: App, store: StoreGeneric) {
             eventData.subtitle = '⤵️'
           } else if (type === MutationType.patchObject) {
             eventData.subtitle = '🧩'
+          } else if (type === MutationType.setState) {
+            eventData.subtitle = '🔄'
           } else if (events && !Array.isArray(events)) {
             eventData.subtitle = events.type
           }

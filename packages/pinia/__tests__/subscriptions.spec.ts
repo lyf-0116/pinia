@@ -42,6 +42,61 @@ describe('Subscriptions', () => {
       )
     })
 
+    it('reports a whole $state assignment as its own mutation tier', () => {
+      const store = useStore()
+      const spy = vi.fn()
+      store.$subscribe(spy, { flush: 'sync' })
+
+      const nextState = { user: 'Cleiton' }
+      store.$state = nextState as any
+
+      expect(spy).toHaveBeenCalledTimes(1)
+      const mutation = spy.mock.calls[0][0] as any
+      expect(mutation.storeId).toBe('main')
+      expect(mutation.type).toBe(MutationType.setState)
+      expect(mutation.type).not.toBe(MutationType.patchFunction)
+      expect(mutation.payload).toBe(nextState)
+      expect(spy).toHaveBeenCalledWith(mutation, store.$state)
+      expect(store.$state.user).toBe('Cleiton')
+    })
+
+    it('keeps reporting function patches as patchFunction', () => {
+      const store = useStore()
+      const spy = vi.fn()
+      store.$subscribe(spy, { flush: 'sync' })
+
+      store.$patch((state) => {
+        state.user = 'Patched'
+      })
+
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          storeId: 'main',
+          type: MutationType.patchFunction,
+        })
+      )
+    })
+
+    it('notifies default-flush subscribers exactly once for $state replacement', async () => {
+      const store = useStore()
+      const spy = vi.fn()
+      store.$subscribe(spy)
+
+      store.$state = { user: 'Replaced' } as any
+      // the manual batched notification is synchronous; the paused deep
+      // watcher must not emit a second (direct) callback
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy.mock.calls[0][0]).toEqual(
+        expect.objectContaining({ type: MutationType.setState })
+      )
+
+      await nextTick()
+      await nextTick()
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(store.$state.user).toBe('Replaced')
+    })
+
     it('fires callback when changed through store', async () => {
       const store = useStore()
       const spy = vi.fn()

@@ -1,7 +1,5 @@
-import { isRef, isReactive } from 'vue'
 import { Pinia } from './rootStore'
 import {
-  isPlainObject,
   StateTree,
   StoreDefinition,
   StoreGeneric,
@@ -10,6 +8,7 @@ import {
   _ActionsTree,
 } from './types'
 import { diagnostics } from './diagnostics'
+import { mergeState } from './merge'
 
 /**
  * Checks if a function is a `StoreDefinition`.
@@ -23,8 +22,10 @@ export const isUseStore = (fn: any): fn is StoreDefinition => {
 
 /**
  * Mutates in place `newState` with `oldState` to _hot update_ it. It will
- * remove any key not existing in `newState` and recursively merge plain
- * objects.
+ * transplant values from the previous state onto the new definition. Only keys
+ * declared by the new state are visited (keys removed in the new definition
+ * are dropped), while plain objects are merged recursively and arrays and
+ * collections are replaced as a whole through the shared merge entry.
  *
  * @param newState - new state object to be patched
  * @param oldState - old state that should be used to patch newState
@@ -34,31 +35,7 @@ export function patchObject(
   newState: Record<string, any>,
   oldState: Record<string, any>
 ): Record<string, any> {
-  // no need to go through symbols because they cannot be serialized anyway
-  for (const key in oldState) {
-    const subPatch = oldState[key]
-
-    // skip the whole sub tree
-    if (!(key in newState)) {
-      continue
-    }
-
-    const targetValue = newState[key]
-    if (
-      isPlainObject(targetValue) &&
-      isPlainObject(subPatch) &&
-      !isRef(subPatch) &&
-      !isReactive(subPatch)
-    ) {
-      newState[key] = patchObject(targetValue, subPatch)
-    } else {
-      // objects are either a bit more complex (e.g. refs) or primitives, so we
-      // just set the whole thing
-      newState[key] = subPatch
-    }
-  }
-
-  return newState
+  return mergeState(newState, oldState, { onlyExistingKeys: true })
 }
 
 /**

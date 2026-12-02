@@ -38,6 +38,7 @@ export type {
   SubscriptionCallbackMutationDirect,
   SubscriptionCallbackMutationPatchFunction,
   SubscriptionCallbackMutationPatchObject,
+  SubscriptionCallbackMutationSetState,
   _SubscriptionCallbackMutationBase,
   PiniaCustomProperties,
   PiniaCustomStateProperties,

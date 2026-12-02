@@ -10,7 +10,15 @@ import {
   shouldHydrate,
   skipHydrate,
 } from '../src'
-import { Component, createSSRApp, inject, ref, computed, customRef } from 'vue'
+import {
+  Component,
+  createSSRApp,
+  inject,
+  ref,
+  computed,
+  customRef,
+  reactive,
+} from 'vue'
 import { renderToString, ssrInterpolate } from '@vue/server-renderer'
 import { useUserStore } from './pinia/stores/user'
 import { useCartStore } from './pinia/stores/cart'
@@ -271,6 +279,50 @@ describe('SSR', () => {
       pinia.state.value.main.name = 'Ed'
 
       expect(await renderToString(app)).toBe('<button>1;2;Ed</button>')
+    })
+
+    it('renders the authoritative nested snapshot on the first paint', async () => {
+      const useNestedStore = defineStore('nested-hydration', () => {
+        const user = reactive({
+          name: 'default',
+          age: 42,
+          address: { city: 'DefaultCity', zip: 0 },
+        })
+        const tags = reactive(['default-tag'])
+        return { user, tags }
+      })
+
+      const NestedApp = {
+        ssrRender(ctx: any, push: any, _parent: any) {
+          push(
+            `<p>${ssrInterpolate(ctx.store.user.name)} / ${ssrInterpolate(
+              ctx.store.user.age
+            )} / ${ssrInterpolate(
+              ctx.store.user.address.city
+            )} / ${ssrInterpolate(ctx.store.tags.join(','))}</p>`
+          )
+        },
+        setup() {
+          const store = useNestedStore()
+          return { store }
+        },
+      }
+
+      const { app, pinia } = createMyApp(NestedApp)
+      // The server snapshot omits `age`, `zip` and the default tag: those
+      // defaults must not resurrect during client/SSR hydration.
+      pinia.state.value['nested-hydration'] = {
+        user: { name: 'Tom', address: { city: 'Shanghai' } },
+        tags: ['server-tag'],
+      }
+
+      const html = await renderToString(app)
+      expect(html).toContain('Tom')
+      expect(html).toContain('Shanghai')
+      expect(html).toContain('server-tag')
+      expect(html).not.toContain('42')
+      expect(html).not.toContain('DefaultCity')
+      expect(html).not.toContain('default-tag')
     })
   })
 })

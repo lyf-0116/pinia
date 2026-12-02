@@ -227,4 +227,39 @@ describe('store.$patch', () => {
     expect(store.counter.count).toBe(1)
     expect(spy).toHaveBeenCalledTimes(2)
   })
+
+  it('replaces arrays and collections wholesale on setup reactive holders', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const useStore = defineStore('collections', () => {
+      const list = reactive(['a', 'b', 'c'])
+      const set = reactive(new Set(['a', 'b']))
+      const map = reactive(new Map([['k', 1]]))
+      return { list, set, map }
+    })
+    const store: any = useStore(pinia)
+
+    const oldList = store.list
+    const oldSet = store.set
+    const oldMap = store.map
+
+    store.$patch({
+      list: ['x'],
+      set: new Set(['c']),
+      map: new Map([['y', 2]]),
+    })
+
+    expect([...store.list]).toEqual(['x'])
+    expect([...store.set]).toEqual(['c'])
+    expect([...store.map.entries()]).toEqual([['y', 2]])
+
+    // contents are swapped in place so the reactive holders shared with the
+    // store and `$state` keep their identity
+    expect(store.list).toBe(oldList)
+    expect(store.set).toBe(oldSet)
+    expect(store.map).toBe(oldMap)
+    expect(store.$state.list).toBe(oldList)
+    expect(store.$state.set).toBe(oldSet)
+    expect(store.$state.map).toBe(oldMap)
+  })
 })

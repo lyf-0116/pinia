@@ -432,6 +432,110 @@ describe('State', () => {
     ])
   })
 
+  describe('snapshot hydration (unified merge entry)', () => {
+    it('does not resurrect keys deleted on the server from nested objects', () => {
+      const pinia = createPinia()
+      pinia.state.value.main = {
+        user: { name: 'Tom' },
+      }
+      setActivePinia(pinia)
+
+      const useStore = defineStore('main', () => {
+        const user = reactive({
+          name: 'default',
+          age: 42,
+          profile: { city: 'NYC', zip: 10001 },
+        })
+        return { user }
+      })
+
+      const store = useStore()
+
+      // the server snapshot is authoritative: default-only keys are gone
+      expect(store.user).toEqual({ name: 'Tom' })
+      expect(store.$state.user).toEqual({ name: 'Tom' })
+    })
+
+    it('applies snapshot semantics recursively and replaces nested collections', () => {
+      const pinia = createPinia()
+      pinia.state.value.main = {
+        config: {
+          theme: 'dark',
+          tags: ['server'],
+          roles: new Set(['admin']),
+          settings: { locale: 'fr', features: { a: true } },
+        },
+      }
+      setActivePinia(pinia)
+
+      const useStore = defineStore('main', () => {
+        const config = reactive({
+          theme: 'light',
+          // default entries must be replaced, not unioned/merged by index
+          tags: ['a', 'b', 'c'],
+          roles: new Set(['user', 'guest']),
+          removed: 'default',
+          settings: {
+            locale: 'en',
+            timezone: 'UTC',
+            features: { a: false, b: true },
+          },
+        })
+        return { config }
+      })
+
+      const store = useStore()
+
+      expect(store.config).toEqual({
+        theme: 'dark',
+        tags: ['server'],
+        roles: new Set(['admin']),
+        settings: { locale: 'fr', features: { a: true } },
+      })
+      expect([...store.config.roles]).toEqual(['admin'])
+      // the reactive holder identity is preserved for direct store access
+      expect(store.config.tags).toEqual(['server'])
+    })
+
+    it('hydrates a ref of an object as a complete value through the holder', () => {
+      const pinia = createPinia()
+      pinia.state.value.main = {
+        user: { name: 'Tom' },
+      }
+      setActivePinia(pinia)
+
+      const user = ref({ name: 'default', age: 42 })
+      const useStore = defineStore('main', () => ({ user }))
+
+      const store = useStore()
+
+      expect(user.value).toEqual({ name: 'Tom' })
+      expect(store.user).toEqual({ name: 'Tom' })
+      expect(store.$state.user).toEqual({ name: 'Tom' })
+    })
+
+    it('keeps hydration silent: no subscription mutation is emitted at creation', () => {
+      const pinia = createPinia()
+      pinia.state.value.main = { user: { name: 'Tom' } }
+      setActivePinia(pinia)
+
+      const useStore = defineStore('main', () => {
+        const user = reactive({ name: 'default', age: 1 })
+        return { user }
+      })
+
+      const store = useStore()
+      const mutations: unknown[] = []
+      store.$subscribe((mutation) => mutations.push(mutation), {
+        flush: 'sync',
+      })
+
+      // subscribing after creation must not replay the hydration write
+      expect(mutations).toHaveLength(0)
+      expect(store.user).toEqual({ name: 'Tom' })
+    })
+  })
+
   describe('custom refs', () => {
     let spy!: Mock
     function useCustomRef() {
