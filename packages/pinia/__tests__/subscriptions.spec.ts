@@ -357,6 +357,78 @@ describe('Subscriptions', () => {
       expect(spy2).toHaveBeenCalledTimes(2)
     })
 
+    it('still notifies a later subscriber removed during the same dispatch', () => {
+      const store = useStore()
+      let unsubscribeSecond: () => void = () => {}
+      const second = vi.fn()
+      const first = vi.fn(() => unsubscribeSecond())
+
+      store.$subscribe(first, { flush: 'sync' })
+      unsubscribeSecond = store.$subscribe(second, { flush: 'sync' })
+
+      store.$patch({ user: 'a' })
+      expect(first).toHaveBeenCalledTimes(1)
+      // the removal is recorded but the snapshot still delivers this round
+      expect(second).toHaveBeenCalledTimes(1)
+
+      // the removal takes effect on the next dispatch
+      store.$patch({ user: 'b' })
+      expect(first).toHaveBeenCalledTimes(2)
+      expect(second).toHaveBeenCalledTimes(1)
+    })
+
+    it('calls later subscribers even when an earlier subscriber throws', () => {
+      const later = vi.fn()
+      const error = new Error('subscriber boom')
+      const store = useStore()
+
+      store.$subscribe(
+        () => {
+          throw error
+        },
+        { flush: 'sync' }
+      )
+      store.$subscribe(later, { flush: 'sync' })
+
+      expect(() => store.$patch({ user: 'a' })).toThrow('subscriber boom')
+      expect(later).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports every callback error together after all subscribers ran', () => {
+      const last = vi.fn()
+      const firstError = new Error('first subscriber boom')
+      const secondError = new Error('second subscriber boom')
+      const store = useStore()
+
+      store.$subscribe(
+        () => {
+          throw firstError
+        },
+        { flush: 'sync' }
+      )
+      store.$subscribe(
+        () => {
+          throw secondError
+        },
+        { flush: 'sync' }
+      )
+      store.$subscribe(last, { flush: 'sync' })
+
+      let aggregated: unknown
+      try {
+        store.$patch({ user: 'a' })
+      } catch (error) {
+        aggregated = error
+      }
+
+      expect(last).toHaveBeenCalledTimes(1)
+      expect(aggregated).toBeInstanceOf(AggregateError)
+      expect((aggregated as AggregateError).errors).toEqual([
+        firstError,
+        secondError,
+      ])
+    })
+
     // https://github.com/vuejs/pinia/issues/992
     it('triggers sync subscription when state is synchronously mutated after patch', async () => {
       const store = useStore()

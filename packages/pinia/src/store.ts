@@ -69,6 +69,31 @@ const ACTION_MARKER = Symbol()
  */
 const ACTION_NAME = Symbol()
 /**
+ * Errors that have already been reported through an action's `onError`
+ * callbacks. When a nested action throws, its error is reported by the inner
+ * call and then only propagates through the outer actions, which must not
+ * report the same error a second time.
+ * @internal
+ */
+const reportedActionErrors = new WeakSet<object>()
+
+function markActionErrorReported(error: unknown): void {
+  if (
+    (typeof error === 'object' && error !== null) ||
+    typeof error === 'function'
+  ) {
+    reportedActionErrors.add(error)
+  }
+}
+
+function isActionErrorReported(error: unknown): boolean {
+  return (
+    ((typeof error === 'object' && error !== null) ||
+      typeof error === 'function') &&
+    reportedActionErrors.has(error)
+  )
+}
+/**
  * Function type extended with action markers
  * @internal
  */
@@ -398,29 +423,54 @@ function createSetupStore<
         onError,
       })
 
+      // Settlement callbacks registered through `after`/`onError` are user
+      // code as well. Their own exceptions are isolated by
+      // `triggerSubscriptions` and contained here so they never change the
+      // action's own success or failure.
+      const notifyAfter = (value: unknown) => {
+        try {
+          triggerSubscriptions(afterCallbackSet, value)
+        } catch (callbackError) {
+          console.error(callbackError)
+        }
+      }
+      const notifyOnError = (error: unknown) => {
+        // An error thrown by a nested action was already reported by the inner
+        // call; it only propagates outward and must not be counted again.
+        if (isActionErrorReported(error)) {
+          return
+        }
+        markActionErrorReported(error)
+        try {
+          triggerSubscriptions(onErrorCallbackSet, error)
+        } catch (callbackError) {
+          console.error(callbackError)
+        }
+      }
+
       let ret: unknown
       try {
         ret = fn.apply(this && this.$id === $id ? this : store, args)
         // handle sync errors
       } catch (error) {
-        triggerSubscriptions(onErrorCallbackSet, error)
+        notifyOnError(error)
         throw error
       }
 
       if (ret instanceof Promise) {
         return ret
           .then((value) => {
-            triggerSubscriptions(afterCallbackSet, value)
+            notifyAfter(value)
             return value
           })
           .catch((error) => {
-            triggerSubscriptions(onErrorCallbackSet, error)
+            notifyOnError(error)
             return Promise.reject(error)
           })
       }
 
       // trigger after callbacks
-      triggerSubscriptions(afterCallbackSet, ret)
+      notifyAfter(ret)
       return ret
     } as MarkedAction<Fn>
 

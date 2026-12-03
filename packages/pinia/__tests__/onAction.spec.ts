@@ -166,6 +166,190 @@ describe('Subscriptions', () => {
     )
   })
 
+  it('reports before and after values once for each nested a2 and a1 action', () => {
+    const events: Array<{
+      phase: 'before' | 'after'
+      name: string
+      value?: unknown
+    }> = []
+    const store = defineStore('nested-before-after', ({ action }) => {
+      const a1 = action(() => 1)
+      const a2 = action(() => a1() * 2)
+      return { a1, a2 }
+    })()
+
+    store.$onAction(({ name, after }) => {
+      events.push({ phase: 'before', name })
+      after((value) => {
+        events.push({ phase: 'after', name, value })
+      })
+    })
+
+    expect(store.a2()).toBe(2)
+
+    expect(events).toEqual([
+      { phase: 'before', name: 'a2' },
+      { phase: 'before', name: 'a1' },
+      { phase: 'after', name: 'a1', value: 1 },
+      { phase: 'after', name: 'a2', value: 2 },
+    ])
+    expect(events.filter((event) => event.phase === 'before')).toHaveLength(2)
+    expect(events.filter((event) => event.phase === 'after')).toHaveLength(2)
+  })
+
+  it('reports onError only once when a nested sync action throws', () => {
+    const onErrorSpy = vi.fn()
+    const innerError = new Error('inner failure')
+    const store = defineStore('nested-sync-throw', ({ action }) => {
+      const a1 = action(() => {
+        throw innerError
+      })
+      const a2 = action(() => a1())
+      return { a1, a2 }
+    })()
+
+    store.$onAction(({ onError }) => {
+      onError(onErrorSpy)
+    })
+
+    let thrown: unknown
+    try {
+      store.a2()
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBe(innerError)
+    expect(onErrorSpy).toHaveBeenCalledTimes(1)
+    expect(onErrorSpy).toHaveBeenCalledWith(innerError)
+  })
+
+  it('reports onError only once when a nested async action rejects', async () => {
+    const onErrorSpy = vi.fn()
+    const innerError = new Error('async inner failure')
+    const store = defineStore('nested-async-throw', ({ action }) => {
+      const a1 = action(async () => {
+        throw innerError
+      })
+      const a2 = action(async () => await a1())
+      return { a1, a2 }
+    })()
+
+    store.$onAction(({ onError }) => {
+      onError(onErrorSpy)
+    })
+
+    await expect(store.a2()).rejects.toBe(innerError)
+    expect(onErrorSpy).toHaveBeenCalledTimes(1)
+    expect(onErrorSpy).toHaveBeenCalledWith(innerError)
+  })
+
+  it('does not turn an after callback throwing into an action failure', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const onErrorSpy = vi.fn()
+    const afterError = new Error('after callback failure')
+    const store = defineStore('after-callback-throw', {
+      actions: {
+        syncValue() {
+          return 'sync-ok'
+        },
+        async asyncValue() {
+          return 'async-ok'
+        },
+      },
+    })()
+
+    try {
+      store.$onAction(({ name, after, onError }) => {
+        if (name === 'syncValue' || name === 'asyncValue') {
+          after(() => {
+            throw afterError
+          })
+        }
+        onError(onErrorSpy)
+      })
+
+      expect(store.syncValue()).toBe('sync-ok')
+      await expect(store.asyncValue()).resolves.toBe('async-ok')
+      expect(onErrorSpy).not.toHaveBeenCalled()
+      expect(consoleErrorSpy).toHaveBeenCalledWith(afterError)
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('contains exceptions thrown by onError callbacks without masking the action error', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const originalError = new Error('action failed')
+    const callbackError = new Error('onError callback failed')
+    const store = defineStore('onerror-callback-throw', {
+      actions: {
+        syncFail() {
+          throw originalError
+        },
+        async asyncFail() {
+          return Promise.reject(originalError)
+        },
+      },
+    })()
+
+    try {
+      store.$onAction(({ onError }) => {
+        onError(() => {
+          throw callbackError
+        })
+      })
+
+      let thrown: unknown
+      try {
+        store.syncFail()
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown).toBe(originalError)
+      await expect(store.asyncFail()).rejects.toBe(originalError)
+      expect(consoleErrorSpy).toHaveBeenCalledWith(callbackError)
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('snapshots action listeners so self-unsubscription does not skip later listeners', () => {
+    const calls: number[] = []
+    let unsubscribeFirst: () => void = () => {}
+    const store = useStore()
+
+    unsubscribeFirst = store.$onAction(() => {
+      calls.push(1)
+      unsubscribeFirst()
+    })
+    store.$onAction(() => calls.push(2))
+    store.$onAction(() => calls.push(3))
+
+    store.direct('first')
+    expect(calls).toEqual([1, 2, 3])
+
+    store.direct('second')
+    expect(calls).toEqual([1, 2, 3, 2, 3])
+  })
+
+  it('isolates a throwing action listener so later listeners still run', () => {
+    const secondListener = vi.fn()
+    const store = useStore()
+
+    store.$onAction(() => {
+      throw new Error('before listener boom')
+    })
+    store.$onAction(secondListener)
+
+    expect(() => store.direct('Cleiton')).toThrow('before listener boom')
+    expect(secondListener).toHaveBeenCalledTimes(1)
+  })
+
   describe('multiple store instances', () => {
     const useStore = defineStore('main', {
       state: () => ({
