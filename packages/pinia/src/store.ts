@@ -244,15 +244,28 @@ function createSetupStore<
   }
 
   // watcher options for $subscribe
-  const $subscribeOptions: WatchOptions = { deep: true }
-  /* istanbul ignore else */
-  if (__DEV__) {
-    $subscribeOptions.onTrigger = (event) => {
-      /* istanbul ignore else */
+  const $subscribeOptions: WatchOptions = {
+    // A shallow watcher would miss nested changes and the events that
+    // devtools relies on, so this option cannot be disabled.
+    deep: true,
+    onTrigger: (event) => {
       if (isListening) {
-        debuggerEvents = event
+        /* istanbul ignore else */
+        if (__DEV__) {
+          debuggerEvents = event
+        }
+      } else if (isSyncListening) {
+        // A direct mutation happened synchronously after a $patch. The patch
+        // callback already ran, so the watcher must still notify subscribers
+        // once it flushes even though isListening is false until nextTick.
+        hasPendingDirectMutation = true
+        directMutationEvent = event
+        /* istanbul ignore else */
+        if (__DEV__) {
+          debuggerEvents = event
+        }
         // avoid triggering this while the store is being built and the state is being set in pinia
-      } else if (isListening === false && !store._hotUpdating) {
+      } else if (!store._hotUpdating) {
         // let patch send all the events together later
         /* istanbul ignore else */
         if (Array.isArray(debuggerEvents)) {
@@ -263,12 +276,14 @@ function createSetupStore<
           )
         }
       }
-    }
+    },
   }
 
   // internal state
   let isListening: boolean // set to true at the end
   let isSyncListening: boolean // set to true at the end
+  let hasPendingDirectMutation: boolean
+  let directMutationEvent: DebuggerEvent | undefined
   let subscriptions: Set<SubscriptionCallback<S>> = new Set()
   let actionSubscriptions: Set<StoreOnActionListener<Id, S, G, A>> = new Set()
   let debuggerEvents: DebuggerEvent[] | DebuggerEvent
@@ -320,6 +335,8 @@ function createSetupStore<
     nextTick().then(() => {
       if (activeListener === myListenerId) {
         isListening = true
+        hasPendingDirectMutation = false
+        directMutationEvent = undefined
       }
     })
     isSyncListening = true
@@ -467,18 +484,24 @@ function createSetupStore<
         watch(
           () => pinia.state.value[$id] as UnwrapRef<S>,
           (state) => {
-            if (options.flush === 'sync' ? isSyncListening : isListening) {
+            if (
+              options.flush === 'sync'
+                ? isSyncListening
+                : isListening || hasPendingDirectMutation
+            ) {
               callback(
                 {
                   storeId: $id,
                   type: MutationType.direct,
-                  events: debuggerEvents as DebuggerEvent,
+                  events: (hasPendingDirectMutation && !isListening
+                    ? directMutationEvent
+                    : debuggerEvents) as DebuggerEvent,
                 },
                 state
               )
             }
           },
-          assign({}, $subscribeOptions, options)
+          assign({}, options, $subscribeOptions)
         )
       )!
 

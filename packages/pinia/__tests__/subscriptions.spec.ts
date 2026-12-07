@@ -371,12 +371,67 @@ describe('Subscriptions', () => {
       store.user = 'a'
       expect(syncSpy).toHaveBeenCalledTimes(2)
 
-      // FIXME: ideally, these should be 2 but we cannot use
-      // a sync flush within the store's $subscribe method
-      // https://github.com/vuejs/pinia/issues/610
       await nextTick()
-      expect(preSpy).toHaveBeenCalledTimes(1)
-      expect(postSpy).toHaveBeenCalledTimes(1)
+      expect(preSpy).toHaveBeenCalledTimes(2)
+      expect(postSpy).toHaveBeenCalledTimes(2)
+      expect(preSpy.mock.calls.map(([mutation]) => mutation.type)).toEqual([
+        MutationType.patchObject,
+        MutationType.direct,
+      ])
+      expect(postSpy.mock.calls.map(([mutation]) => mutation.type)).toEqual([
+        MutationType.patchObject,
+        MutationType.direct,
+      ])
+    })
+
+    it('does not mix patch events with a direct mutation', () => {
+      const store = useStore()
+      const spy = vi.fn()
+      store.$subscribe(spy, { flush: 'sync' })
+
+      store.$patch({ user: 'Edu' })
+      store.user = 'a'
+
+      expect(spy).toHaveBeenCalledTimes(2)
+      const [patchMutation, directMutation] = spy.mock.calls.map(
+        ([mutation]) => mutation
+      )
+      expect(patchMutation).toEqual(
+        expect.objectContaining({
+          type: MutationType.patchObject,
+          events: expect.any(Array),
+        })
+      )
+      expect(directMutation).toEqual(
+        expect.objectContaining({
+          type: MutationType.direct,
+        })
+      )
+      expect(Array.isArray(directMutation.events)).toBe(false)
+    })
+
+    it('notifies nested mutations when deep is disabled', async () => {
+      const useNestedStore = defineStore('nested', {
+        state: () => ({
+          user: { name: 'Eduardo' },
+        }),
+      })
+      const store = useNestedStore()
+      const spy = vi.fn()
+      store.$subscribe(spy, { deep: false })
+
+      store.user.name = 'Cleiton'
+      await nextTick()
+
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeId: 'nested',
+          type: MutationType.direct,
+        }),
+        store.$state
+      )
+      expect(Array.isArray(spy.mock.calls[0][0].events)).toBe(false)
     })
 
     it('ignores a callback subscribed twice and warns', () => {
